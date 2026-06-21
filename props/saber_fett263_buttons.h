@@ -2722,8 +2722,6 @@ SaberFett263Buttons() : PropBase() {}
     if (track_player_) {
       track_player_->Stop();
       track_player_.Free();
-    } else {
-      StartOrStopTrack();
     }
   }
 
