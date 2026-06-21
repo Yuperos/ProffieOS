@@ -5,15 +5,6 @@
 
 #include "string_piece.h"
 
-#ifdef F_MAXPATH
-#define PO_MAXPATH F_MAXPATH
-#elif ESP32
-#define PO_MAXPATH 1024
-#else
-#define PO_MAXPATH 128
-#endif
-
-
 struct PathHelper {
   void Append(const char* name) {
     if (strlen(path_) && path_[strlen(path_)-1] != '/') {
@@ -65,16 +56,13 @@ struct PathHelper {
   void UndoDirname() {
     path_[strlen(path_)] = '/';
   }
-
-  void Slashify() {
-    size_t len = strlen(path_);
-    if (path_[len-1] == '/') return;
-    path_[len] = '/';
-    path_[len+1] = 0;
-  }
   operator const char*() const { return path_; }
   operator StringPiece() const { return StringPiece(path_); }
-  char path_[PO_MAXPATH];
+#ifdef F_MAXPATH  
+  char path_[F_MAXPATH];
+#else
+  char path_[128];
+#endif
 };
 
 
@@ -143,7 +131,7 @@ public:
 
 class LSFS {
 public:
-  typedef File LSFILE;
+  typedef File FILE;
   static bool Begin() { return true; }
   static bool End() { return true; }
   static bool Exists(const char* path) {
@@ -208,7 +196,7 @@ public:
 
 class LSFS {
 public:
-  typedef File LSFILE;
+  typedef File FILE;
   static bool Begin() {
 #if defined(__MK64FX512__) || defined(__MK66FX1M0__)
     // Prefer the built-in sd card for Teensy 3.5/3.6 as it is faster.
@@ -295,7 +283,7 @@ public:
 
 class LSFS {
 public:
-  typedef File LSFILE;
+  typedef File FILE;
   static bool IsMounted() {
     return mounted_;
   }
@@ -456,108 +444,27 @@ private:
 bool LSFS::mounted_ = false;
 #elif defined(ESP32)
 
-#include <sys/stat.h>
-#include <unistd.h>
-#include <dirent.h>
-#include <fcntl.h>
-
 #include "FS.h"
 #include "SD_MMC.h"
 #include "SD.h"
 
-#include "linked_ptr.h"
-// Posix file primitives
-
-class DoCloseFile {
-public:
-  static void Free(FILE* f) { if(f) fclose(f); }
-};
-
-class DoCloseDir {
-public:
-  static void Free(DIR* dir) { if(dir) closedir(dir); }
-};
-
 class LSFS {
 public:
-
-  class File : public Stream {
-  public:
-    File() : file_() {}
-    File(FILE* f) : file_(f) {
-      if (file_.get()) {
-	setvbuf(file_.get(), NULL, _IOFBF, 512);
-      }
-    }
-    operator bool() const { return !!file_; }
-    void close() { file_ = NULL; }
-    int read(uint8_t *dest, size_t bytes) {
-      return fread(dest, 1, bytes, file_.get());
-    }
-    int read() {
-      uint8_t c;
-      read(&c, 1);
-      return c;
-    }
-    size_t write(const uint8_t *dest, size_t bytes) override {
-      return fwrite(dest, 1, bytes, file_.get());
-    }
-    size_t write(uint8_t c) override {
-      return write(&c, 1);
-    }
-    void seek(size_t pos) {
-      fseek(file_.get(), pos, SEEK_SET);
-    }
-    uint32_t position() {
-      return ftell(file_.get());
-    }
-    // Warning: slow!
-    int available() {
-      long pos = position();
-      fseek(file_.get(), 0, SEEK_END);
-      long end = position();
-      seek(pos);
-      return end - pos;
-    }
-    // Warning: slow!
-    uint32_t size() {
-      long pos = position();
-      fseek(file_.get(), 0, SEEK_END);
-      long end = position();
-      seek(pos);
-      return end;
-    }
-    // Warning: slow!
-    int peek() {
-      long pos = position();
-      uint8_t ret;
-      read(&ret, 1);
-      seek(pos);
-      return ret;
-    }
-    LinkedPtr<FILE, DoCloseFile> file_;
-  };
-
-  typedef File LSFILE;
-
+  typedef File FILE;
   static bool Begin() {
 
 #if 1
 #define SDCLASS SD_MMC
     SD_MMC.setPins(sdClkPin, sdCmdPin, sdD0Pin, sdD1Pin, sdD2Pin, sdD3Pin);
-//    if (!SD_MMC.begin("/sdcard", false, false, SDMMC_FREQ_DEFAULT, /*maxOpenFiles=*/ 32)) return false;
-    if (!SD_MMC.begin("/sdcard", false, false, BOARD_MAX_SDMMC_FREQ, /*maxOpenFiles=*/ 32)) return false;
+    if (!SD_MMC.begin("/sdcard", false, false, SDMMC_FREQ_DEFAULT, /*maxOpenFiles=*/ 32)) return false;
 
-    chdir("/sdcard");
 #endif
 
-    
 #if 0
 #define SDCLASS SD
     SPI.begin(sdClkPin, sdD0Pin, sdCmdPin);
     if (!SD.begin(sdD3Pin, SPI, /* frequency= */ 20000000, "/sd" , /* max_file=*/ 32)) return false;
-#endif
-
+#endif    
     
 //    if (!SDCLASS.begin()) return false;
     uint8_t cardType = SDCLASS.cardType();
@@ -569,82 +476,78 @@ public:
     return true;
   }
   static bool Exists(const char* path) {
-    PathHelper p("/sdcard", path);
-    struct stat s;
-    return stat(p, &s) == 0;
-    
-    // return SDCLASS.exists(path);
+    return SDCLASS.exists(path);
   }
   static bool Remove(const char* path) {
-    return unlink(path) == 0;
-    // return SDCLASS.remove(path);
+    return SDCLASS.remove(path);
   }
   static File Open(const char* path) {
-    PathHelper p("/sdcard", path);
-    return fopen(p, "r");
+    if (!SDCLASS.exists(path)) return File();
+    File f = SDCLASS.open(path);
+    f.setBufferSize(512);
+    return f;
   }
   static File OpenRW(const char* path) {
-    PathHelper p("/sdcard", path);
-    File ret = fopen(p, "r+");
-    if (ret) return ret;
-    return OpenForWrite(p);
+    File f = SDCLASS.open(path, FILE_WRITE);
+    f.setBufferSize(512);
+    return f;
+    
   }
   static File OpenFast(const char* path) {
-    PathHelper p("/sdcard", path);
-    return fopen(p, "r");
+    // At some point, I put this check in here to make sure that the file
+    // exists before we try to open it, as opening directories and other
+    // weird files can cause open() to hang. However, this check takes
+    // too long, and causes audio underflows, so we're going to need a
+    // different approach to not opening directories and weird files. /Hubbe
+    // if (!SDCLASS.exists(path)) return File();
+    File f = SDCLASS.open(path);
+    f.setBufferSize(512);
+    return f;
   }
   static File OpenForWrite(const char* path) {
-    PathHelper p("/sdcard", path);
-    return fopen(p, "wct");
+    File f =  SDCLASS.open(path, FILE_WRITE);
+    if (!f) {
+      PathHelper tmp(path);
+      if (tmp.Dirname()) {
+	SDCLASS.mkdir(tmp);
+	f =  SDCLASS.open(path, FILE_WRITE);
+      }
+    }
+    f.setBufferSize(512);
+    return f;
   }
-
   class Iterator {
   public:
-    explicit Iterator(const char* path) : path_("/sdcard", path) {
-      path_.Slashify();
-
-      dir_ = opendir(path_);
-      if (dir_.get() == nullptr) {
-	entry_ = nullptr;
-	return;
+    explicit Iterator(const char* dirname) {
+      dir_ = SDCLASS.open(dirname);
+      if (dir_.isDirectory()) {
+	f_ = dir_.openNextFile();
       }
-      entry_ = readdir(dir_.get());
     }
-
-    explicit Iterator(Iterator& other) : path_(other.path_, other.name()) {
-      path_.Slashify();
-      
-      dir_ = opendir(path_);
-      if (!dir_) {
-	STDERR << "Expected path does not exist: " << path_ << "\n";
-	entry_ = nullptr;
-	return;
-      }
-      entry_ = readdir(dir_.get());
+    explicit Iterator(Iterator& other) {
+      dir_ = other.f_;
+      other.f_ = File();
+      f_ = dir_.openNextFile();
     }
-
-    void operator++() { entry_ = readdir(dir_.get()); }
-    operator bool() { return !!entry_; }
-    bool isdir() {
-      struct stat s;
-      PathHelper filename(path_, entry_->d_name);
-      stat(filename, &s);
-      return S_ISDIR(s.st_mode);
+    ~Iterator() {
+      dir_.close();
+      f_.close();
     }
-    const char* name() { return entry_->d_name; }
-    size_t size() {
-      struct stat s;
-      PathHelper filename(path_, entry_->d_name);
-      stat(filename, &s);
-      return s.st_size;
+    void operator++() {
+      f_.close();
+      f_ = dir_.openNextFile();
     }
+    operator bool() { return f_; }
+    bool isdir() { return f_.isDirectory(); }
+    const char* name() { return f_.name(); }
+    size_t size() { return f_.size(); }
     
   private:
-    PathHelper path_;
-    LinkedPtr<DIR, DoCloseDir> dir_;
-    dirent* entry_;
+    File dir_;
+    File f_;
   };
 };
+
 
 
 #else
@@ -654,7 +557,7 @@ public:
 
 class LSFS {
 public:
-  typedef File LSFILE;
+  typedef File FILE;
   static bool Begin() {
     return SD.begin(sdCardSelectPin);
   }

@@ -51,6 +51,22 @@ public:
 
 bool PRINT_CHECK_BLADE = false;
 
+#ifndef GESTURE_TWIST_GYRO_MIN
+#define GESTURE_TWIST_GYRO_MIN 200.0f
+#endif
+#ifndef GESTURE_TWIST_GYRO_AXIS_RATIO
+#define GESTURE_TWIST_GYRO_AXIS_RATIO 3.0f
+#endif
+#ifndef GESTURE_TWIST_STROKE_MIN_MS
+#define GESTURE_TWIST_STROKE_MIN_MS 90
+#endif
+#ifndef GESTURE_TWIST_STROKE_MAX_MS
+#define GESTURE_TWIST_STROKE_MAX_MS 300
+#endif
+#ifndef GESTURE_TWIST_MAX_SEPARATION_MS
+#define GESTURE_TWIST_MAX_SEPARATION_MS 200
+#endif
+
 class SavePresetStateFile : public ConfigFile {
 public:
   void iterateVariables(VariableOP *op) override {
@@ -974,9 +990,9 @@ public:
 
   bool DetectTwistStrokes() {
     Vec3 gyro = fusor.gyro();
-    if (fabsf(gyro.x) > 200.0 &&
-        fabsf(gyro.x) > 3.0f * abs(gyro.y) &&
-        fabsf(gyro.x) > 3.0f * abs(gyro.z)) {
+    if (fabsf(gyro.x) > GESTURE_TWIST_GYRO_MIN &&
+        fabsf(gyro.x) > GESTURE_TWIST_GYRO_AXIS_RATIO * abs(gyro.y) &&
+        fabsf(gyro.x) > GESTURE_TWIST_GYRO_AXIS_RATIO * abs(gyro.z)) {
       return DoGesture(gyro.x > 0 ? TWIST_RIGHT : TWIST_LEFT);
     } else {
       return DoGesture(TWIST_CLOSE);
@@ -989,14 +1005,14 @@ public:
          strokes[NELEM(strokes)-2].type == TWIST_RIGHT) ||
         (strokes[NELEM(strokes)-1].type == TWIST_RIGHT &&
          strokes[NELEM(strokes)-2].type == TWIST_LEFT)) {
-      if (strokes[NELEM(strokes)-1].length() > 90UL &&
-          strokes[NELEM(strokes)-1].length() < 300UL &&
-          strokes[NELEM(strokes)-2].length() > 90UL &&
-          strokes[NELEM(strokes)-2].length() < 300UL) {
+      if (strokes[NELEM(strokes)-1].length() > GESTURE_TWIST_STROKE_MIN_MS &&
+          strokes[NELEM(strokes)-1].length() < GESTURE_TWIST_STROKE_MAX_MS &&
+          strokes[NELEM(strokes)-2].length() > GESTURE_TWIST_STROKE_MIN_MS &&
+          strokes[NELEM(strokes)-2].length() < GESTURE_TWIST_STROKE_MAX_MS) {
         uint32_t separation =
             strokes[NELEM(strokes)-1].start_millis -
             strokes[NELEM(strokes)-2].end_millis;
-        if (separation < 200UL) {
+        if (separation < GESTURE_TWIST_MAX_SEPARATION_MS) {
           STDOUT.println("TWIST");
           // We have a twisting gesture.
           Event(BUTTON_NONE, EVENT_TWIST);
